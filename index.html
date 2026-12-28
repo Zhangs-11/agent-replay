@@ -351,6 +351,436 @@ function parseCodexOut(raw) {
   return { text, exitCode, durationMs, isError };
 }
 
+function parseSession(rawText, fileName) {
+  const lines = rawText.split(/\r?\n/);
+  const rows = [];
+  let nonEmpty = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const s = lines[i].trim();
+    if (!s) continue;
+    nonEmpty++;
+    try {
+      const obj = JSON.parse(s);
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        rows.push({ lineNo: i + 1, obj });
+      } else {
+        rows.push({ lineNo: i + 1, parseErr: 'JSON 顶层不是对象', raw: s.slice(0, 600) });
+      }
+    } catch (err) {
+      rows.push({ lineNo: i + 1, parseErr: err.message || 'JSON 解析失败', raw: s.slice(0, 600) });
+    }
+  }
+  if (!nonEmpty) throw new Error('文件为空，未检测到有效 JSONL 记录。');
+
+  let hasClaude = false, hasCodex = false, hasExec = false;
+  let hasRespItems = false, hasFnCalls = false;
+  for (const r of rows) {
+    const o = r.obj;
+    if (!o) continue;
+    if ((o.type === 'user' || o.type === 'assistant') && o.message) hasClaude = true;
+    if (o.type === 'session_meta' || o.type === 'response_item' || o.type === 'event_msg' || o.type === 'turn_context') hasCodex = true;
+    if (o.type === 'function_call' || o.type === 'function_call_output' || o.type === 'local_shell_call' || o.type === 'custom_tool_call') {
+      hasCodex = true; hasFnCalls = true;
+    }
+    if (o.type === 'response_item') {
+      hasRespItems = true;
+      const pt = o.payload && o.payload.type;
+      if (pt === 'function_call' || pt === 'custom_tool_call' || pt === 'local_shell_call') hasFnCalls = true;
+    }
+    if (o.type === 'thread.started' || o.type === 'turn.completed' || o.type === 'item.completed' || o.type === 'item.started') hasExec = true;
+  }
+
+  const events = [];
+  const calls = new Map();
+  const models = new Set();
+  const claudeUsage = new Map();
+  const codexCum = { seen:false, i:0, o:0, cr:0, r:0, t:0 };
+  const codexLast = { i:0, o:0, cr:0, r:0, t:0 };
+  const execUsage = { i:0, o:0, cr:0 };
+  let sessionId = '', currentModel = '', parseErrors = 0, seq = 0;
+
+  const pushEv = data => {
+    const ev = Object.assign({
+      id: ++seq, kind: 'system', subtype: '', title: '', preview: '', text: '',
+      toolName: '', callId: '', args: null, argsText: '', output: '',
+      status: 'ok', isError: false, exitCode: null, paired: false, orphan: false,
+      ts: null, resultTs: null, durationMs: null, lineNo: 0, resultLine: null,
+      model: currentModel, usage: null, raw: null, resultRaw: null
+    }, data);
+    if (!ev.preview) ev.preview = clipLine(ev.kind === 'tool' ? (ev.argsText || ev.output) : ev.text);
+    events.push(ev);
+    return ev;
+  };
+
+  const addClaudeUsage = (key, u) => {
+    if (!u || typeof u !== 'object') return null;
+    const i = Number(u.input_tokens) || 0;
+    const o = Number(u.output_tokens) || 0;
+    const cr = Number(u.cache_read_input_tokens) || 0;
+    const cw = Number(u.cache_creation_input_tokens) || 0;
+    const p = claudeUsage.get(key) || { i:0, o:0, cr:0, cw:0 };
+    claudeUsage.set(key, { i:Math.max(p.i, i), o:Math.max(p.o, o), cr:Math.max(p.cr, cr), cw:Math.max(p.cw, cw) });
+    return { input:i, output:o, cacheRead:cr, cacheWrite:cw };
+  };
+
+  const pairTool = (callId, res) => {
+    const ev = callId ? calls.get(callId) : null;
+    if (ev) {
+      if (!ev.paired) {
+        ev.paired = true;
+        ev.output = res.text;
+        if (res.exitCode != null) ev.exitCode = res.exitCode;
+        ev.isError = Boolean(res.isError || ev.isError);
+        ev.status = ev.isError ? 'error' : 'ok';
+        ev.resultTs = res.ts;
+        ev.resultLine = res.lineNo;
+        ev.resultRaw = res.raw;
+        const diff = (ev.ts != null && res.ts != null && res.ts >= ev.ts) ? (res.ts - ev.ts) : null;
+        ev.durationMs = res.durationMs != null ? res.durationMs : (diff != null ? diff : ev.durationMs);
+      } else {
+        if (ev.durationMs == null && res.durationMs != null) ev.durationMs = res.durationMs;
+        if (ev.exitCode == null && res.exitCode != null) ev.exitCode = res.exitCode;
+        if (res.isError) { ev.isError = true; ev.status = 'error'; }
+        if (!ev.output && res.text) ev.output = res.text;
+      }
+      return;
+    }
+    pushEv({
+      kind: 'tool', subtype: 'orphan_result', toolName: res.toolName || 'tool_result',
+      title: res.toolName || 'tool_result', callId: callId || '',
+      output: res.text, preview: clipLine(res.text), status: res.isError ? 'error' : 'ok',
+      isError: Boolean(res.isError), exitCode: res.exitCode ?? null, orphan: true,
+      ts: res.ts, durationMs: res.durationMs ?? null, lineNo: res.lineNo, raw: res.raw
+    });
+  };
+
+  const addToolCall = (name, callId, args, ts, lineNo, raw, extra) => {
+    const argsText = prettyVal(args);
+    const ev = pushEv(Object.assign({
+      kind: 'tool', toolName: name || 'tool', title: name || 'tool',
+      callId: callId || '', args, argsText, preview: toolPreview(args),
+      status: 'unpaired', ts, lineNo, raw
+    }, extra || {}));
+    if (callId) calls.set(callId, ev);
+    return ev;
+  };
+
+  const handleCodexItem = (it, ts, lineNo, raw) => {
+    if (!it || typeof it !== 'object') return;
+    if (it.type === 'message') {
+      const role = it.role === 'user' ? 'user' : (it.role === 'assistant' ? 'assistant' : 'system');
+      const text = extractText(it.content);
+      if (text.trim()) pushEv({ kind: role, title: role === 'user' ? '用户消息' : (role === 'assistant' ? '助手回复' : `系统 (${it.role || 'meta'})`), text, ts, lineNo, raw });
+    } else if (it.type === 'reasoning') {
+      const parts = [extractText(it.summary), extractText(it.content)].filter(Boolean);
+      const text = parts.join('\n') || (it.encrypted_content ? '[已加密推理内容]' : '');
+      if (text) pushEv({ kind: 'thinking', title: '推理过程', text, ts, lineNo, raw });
+    } else if (it.type === 'function_call' || it.type === 'custom_tool_call') {
+      addToolCall(it.name || it.type, it.call_id || it.id, it.arguments ?? it.input ?? '', ts, lineNo, raw);
+    } else if (it.type === 'local_shell_call') {
+      const failed = it.status === 'failed';
+      addToolCall('local_shell', it.call_id || it.id, it.action || it, ts, lineNo, raw, failed ? { status:'error', isError:true } : null);
+    } else if (it.type === 'web_search_call') {
+      const done = it.status === 'completed' || it.status === 'failed';
+      const failed = it.status === 'failed';
+      const ev = addToolCall('web_search', it.call_id || it.id, it.action || it, ts, lineNo, raw, {
+        status: failed ? 'error' : (done ? 'ok' : 'unpaired'), isError: failed, paired: done
+      });
+      if (done && it.call_id) calls.delete(it.call_id);
+      return ev;
+    } else if (it.type === 'function_call_output' || it.type === 'custom_tool_call_output' || it.type === 'local_shell_call_output') {
+      const p = parseCodexOut(it.output);
+      pairTool(it.call_id || it.id, Object.assign(p, { ts, lineNo, raw }));
+    }
+  };
+
+  for (const row of rows) {
+    if (row.parseErr) {
+      parseErrors++;
+      pushEv({
+        kind: 'error', subtype: 'parse_error', title: `JSONL 解析失败 (L${row.lineNo})`,
+        text: row.parseErr, output: row.raw, preview: clipLine(row.parseErr + ' — ' + row.raw),
+        status: 'error', isError: true, lineNo: row.lineNo, raw: { error: row.parseErr, raw: row.raw }
+      });
+      continue;
+    }
+    const o = row.obj, ln = row.lineNo;
+    const ts = parseTs(o.timestamp ?? o.ts ?? o.created_at);
+    if (!sessionId && typeof o.sessionId === 'string') sessionId = o.sessionId;
+
+    // 1. Codex Rollout envelopes
+    if (o.type === 'session_meta' && o.payload) {
+      if (o.payload.id) sessionId = o.payload.id;
+      if (o.payload.model) { currentModel = o.payload.model; models.add(currentModel); }
+      continue;
+    }
+    if (o.type === 'turn_context' && o.payload) {
+      if (o.payload.model) { currentModel = o.payload.model; models.add(currentModel); }
+      continue;
+    }
+    if (o.type === 'response_item' && o.payload) {
+      handleCodexItem(o.payload, ts, ln, o);
+      continue;
+    }
+    if (o.type === 'event_msg' && o.payload) {
+      const p = o.payload;
+      if (p.type === 'token_count') {
+        const tu = p.info && p.info.total_token_usage;
+        const lu = p.info && p.info.last_token_usage;
+        if (tu && typeof tu === 'object') {
+          codexCum.seen = true;
+          codexCum.i = Math.max(codexCum.i, Number(tu.input_tokens) || 0);
+          codexCum.o = Math.max(codexCum.o, Number(tu.output_tokens) || 0);
+          codexCum.cr = Math.max(codexCum.cr, Number(tu.cached_input_tokens) || 0);
+          codexCum.r = Math.max(codexCum.r, Number(tu.reasoning_output_tokens) || 0);
+          codexCum.t = Math.max(codexCum.t, Number(tu.total_tokens) || 0);
+        }
+        if (lu && typeof lu === 'object') {
+          codexLast.i += Number(lu.input_tokens) || 0;
+          codexLast.o += Number(lu.output_tokens) || 0;
+          codexLast.cr += Number(lu.cached_input_tokens) || 0;
+          codexLast.r += Number(lu.reasoning_output_tokens) || 0;
+          codexLast.t += Number(lu.total_tokens) || 0;
+          if (events.length && !events[events.length - 1].usage) {
+            events[events.length - 1].usage = {
+              input: Number(lu.input_tokens) || 0,
+              output: Number(lu.output_tokens) || 0,
+              cacheRead: Number(lu.cached_input_tokens) || 0,
+              reasoning: Number(lu.reasoning_output_tokens) || 0
+            };
+          }
+        }
+      } else if (p.type === 'error' || p.type === 'stream_error' || p.type === 'turn_aborted') {
+        const txt = p.message || p.reason || safeStr(p);
+        pushEv({ kind: 'error', subtype: p.type, title: `Codex ${p.type}`, text: txt, status: 'error', isError: true, ts, lineNo: ln, raw: o });
+      } else if (p.type === 'exec_command_begin') {
+        if (!hasFnCalls && !calls.has(p.call_id)) addToolCall('exec_command', p.call_id, { command: p.command }, ts, ln, o);
+      } else if (p.type === 'exec_command_end') {
+        const dur = p.duration ? (Number(p.duration.secs || 0) * 1000 + Math.round(Number(p.duration.nanos || 0) / 1e6)) : null;
+        const ec = typeof p.exit_code === 'number' ? p.exit_code : null;
+        const out = p.formatted_output || [p.stdout, p.stderr].filter(Boolean).join('\n');
+        if (calls.has(p.call_id) || !hasFnCalls) {
+          pairTool(p.call_id, { text: out, exitCode: ec, durationMs: dur, isError: ec != null && ec !== 0, toolName: 'exec_command', ts, lineNo: ln, raw: o });
+        }
+      } else if (p.type === 'patch_apply_begin') {
+        if (!hasFnCalls && !calls.has(p.call_id)) addToolCall('apply_patch', p.call_id, p.changes || p, ts, ln, o);
+      } else if (p.type === 'patch_apply_end') {
+        if (calls.has(p.call_id) || !hasFnCalls) {
+          pairTool(p.call_id, { text: [p.stdout, p.stderr].filter(Boolean).join('\n') || (p.success === false ? 'Patch failed' : 'Patch applied'), isError: p.success === false, toolName: 'apply_patch', ts, lineNo: ln, raw: o });
+        }
+      } else if (p.type === 'mcp_tool_call_begin') {
+        const inv = p.invocation || p;
+        const nm = inv.tool ? `${inv.server || 'mcp'}.${inv.tool}` : 'mcp_tool';
+        if (!hasFnCalls && !calls.has(p.call_id)) addToolCall(nm, p.call_id, inv.arguments ?? inv, ts, ln, o);
+      } else if (p.type === 'mcp_tool_call_end') {
+        if (calls.has(p.call_id) || !hasFnCalls) {
+          const dur = p.duration ? (Number(p.duration.secs || 0) * 1000 + Math.round(Number(p.duration.nanos || 0) / 1e6)) : null;
+          const err = Boolean(p.result && (p.result.Err || p.result.isError));
+          pairTool(p.call_id, { text: safeStr(p.result), durationMs: dur, isError: err, toolName: 'mcp_tool', ts, lineNo: ln, raw: o });
+        }
+      } else if (!hasRespItems && p.type === 'user_message' && p.message) {
+        pushEv({ kind: 'user', title: '用户消息', text: String(p.message), ts, lineNo: ln, raw: o });
+      } else if (!hasRespItems && p.type === 'agent_message' && p.message) {
+        pushEv({ kind: 'assistant', title: '助手回复', text: String(p.message), ts, lineNo: ln, raw: o });
+      } else if (!hasRespItems && p.type === 'agent_reasoning' && p.text) {
+        pushEv({ kind: 'thinking', title: '推理过程', text: String(p.text), ts, lineNo: ln, raw: o });
+      }
+      continue;
+    }
+
+    // 2. Codex Exec (--json)
+    if (o.type === 'thread.started') { if (o.thread_id) sessionId = o.thread_id; continue; }
+    if (o.type === 'turn.completed') {
+      if (o.usage) {
+        execUsage.i += Number(o.usage.input_tokens) || 0;
+        execUsage.o += Number(o.usage.output_tokens) || 0;
+        execUsage.cr += Number(o.usage.cached_input_tokens) || 0;
+        if (events.length && !events[events.length - 1].usage) {
+          events[events.length - 1].usage = { input: Number(o.usage.input_tokens) || 0, output: Number(o.usage.output_tokens) || 0, cacheRead: Number(o.usage.cached_input_tokens) || 0 };
+        }
+      }
+      continue;
+    }
+    if (o.type === 'turn.failed' || o.type === 'error') {
+      pushEv({ kind: 'error', subtype: o.type, title: o.type === 'turn.failed' ? 'Turn 失败' : '错误', text: (o.error && o.error.message) || o.message || safeStr(o), status: 'error', isError: true, ts, lineNo: ln, raw: o });
+      continue;
+    }
+    if ((o.type === 'item.started' || o.type === 'item.completed') && o.item) {
+      const it = o.item;
+      const isTool = it.type === 'command_execution' || it.type === 'file_change' || it.type === 'mcp_tool_call' || it.type === 'web_search';
+      if (isTool) {
+        const nm = it.type === 'mcp_tool_call' ? `${it.server || 'mcp'}.${it.tool || 'call'}` : it.type;
+        const args = it.command ?? it.arguments ?? it.query ?? it.changes ?? it;
+        if (o.type === 'item.started') {
+          addToolCall(nm, it.id, args, ts, ln, o);
+        } else {
+          const out = it.aggregated_output != null ? String(it.aggregated_output) : safeStr(it.result ?? it.error ?? it.changes ?? '');
+          const ec = typeof it.exit_code === 'number' ? it.exit_code : null;
+          const isErr = it.status === 'failed' || (ec != null && ec !== 0) || Boolean(it.error);
+          if (it.id && calls.has(it.id)) {
+            pairTool(it.id, { text: out, exitCode: ec, isError: isErr, toolName: nm, ts, lineNo: ln, raw: o });
+          } else {
+            addToolCall(nm, it.id, args, ts, ln, o, { paired: true, output: out, exitCode: ec, isError: isErr, status: isErr ? 'error' : 'ok' });
+          }
+        }
+      } else if (o.type === 'item.completed') {
+        if (it.type === 'agent_message') pushEv({ kind: 'assistant', title: '助手回复', text: String(it.text || ''), ts, lineNo: ln, raw: o });
+        else if (it.type === 'reasoning') pushEv({ kind: 'thinking', title: '推理过程', text: String(it.text || ''), ts, lineNo: ln, raw: o });
+        else if (it.type === 'error') pushEv({ kind: 'error', title: '执行错误', text: String(it.message || it.text || safeStr(it)), status: 'error', isError: true, ts, lineNo: ln, raw: o });
+      }
+      continue;
+    }
+
+    // 3. Claude Code JSONL
+    if ((o.type === 'assistant' || o.type === 'user') && o.message) {
+      const m = o.message;
+      const mdl = m.model || currentModel;
+      if (m.model) { currentModel = m.model; models.add(m.model); }
+      let stepUsage = null;
+      if (o.type === 'assistant' && m.usage) {
+        stepUsage = addClaudeUsage(m.id || o.requestId || ('L' + ln), m.usage);
+      }
+      if (o.isApiErrorMessage || o.error) {
+        const errTxt = typeof o.error === 'string' ? o.error : (o.error && o.error.message) || extractText(m.content) || safeStr(o.error);
+        pushEv({ kind: 'error', subtype: 'api_error', title: 'API 错误', text: errTxt, status: 'error', isError: true, ts, lineNo: ln, model: mdl, usage: stepUsage, raw: o });
+        continue;
+      }
+      const c = m.content;
+      if (typeof c === 'string') {
+        if (c.trim()) {
+          const isMeta = Boolean(o.isMeta);
+          pushEv({
+            kind: isMeta ? 'system' : o.type, subtype: isMeta ? 'meta' : '',
+            title: isMeta ? '系统上下文' : (o.type === 'user' ? '用户消息' : '助手回复'),
+            text: c, ts, lineNo: ln, model: mdl, usage: stepUsage, raw: o
+          });
+        }
+      } else if (Array.isArray(c)) {
+        const texts = [];
+        let usageAttached = false;
+        const takeU = () => { if (usageAttached || !stepUsage) return null; usageAttached = true; return stepUsage; };
+        for (const b of c) {
+          if (!b || typeof b !== 'object') continue;
+          if (b.type === 'thinking') {
+            const t = b.thinking || b.text || '';
+            if (t.trim()) pushEv({ kind: 'thinking', title: '思考过程', text: t, ts, lineNo: ln, model: mdl, raw: o });
+          } else if (b.type === 'tool_use' || b.type === 'server_tool_use') {
+            addToolCall(b.name || 'tool', b.id, b.input, ts, ln, o, { model: mdl, usage: takeU() });
+          } else if (b.type === 'tool_result') {
+            const tr = o.toolUseResult;
+            const outText = extractText(b.content);
+            const isErr = Boolean(b.is_error || (tr && typeof tr === 'object' && (tr.is_error || tr.interrupted)));
+            const dur = (tr && typeof tr === 'object' && typeof tr.durationMs === 'number') ? tr.durationMs : null;
+            pairTool(b.tool_use_id, { text: outText, isError: isErr, durationMs: dur, ts, lineNo: ln, raw: o });
+          } else if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) {
+            texts.push(b.text);
+          } else if (b.type === 'image') {
+            texts.push('[image omitted]');
+          }
+        }
+        if (texts.length) {
+          const isMeta = Boolean(o.isMeta);
+          pushEv({
+            kind: isMeta ? 'system' : o.type, subtype: isMeta ? 'meta' : '',
+            title: isMeta ? '系统上下文' : (o.type === 'user' ? '用户消息' : '助手回复'),
+            text: texts.join('\n\n'), ts, lineNo: ln, model: mdl, usage: takeU(), raw: o
+          });
+        }
+      }
+      continue;
+    }
+    if (o.type === 'summary' && o.summary) {
+      pushEv({ kind: 'system', subtype: 'summary', title: '会话摘要', text: String(o.summary), ts, lineNo: ln, raw: o });
+      continue;
+    }
+    if (o.type === 'system') {
+      const isErr = o.level === 'error' || o.subtype === 'api_error' || Boolean(o.error);
+      const txt = extractText(o.content) || (o.error ? safeStr(o.error) : (o.durationMs != null ? `回合耗时 ${fmtDur(o.durationMs)}` : safeStr(o)));
+      pushEv({
+        kind: isErr ? 'error' : 'system', subtype: o.subtype || 'system',
+        title: isErr ? `系统错误 (${o.subtype || 'error'})` : `系统 (${o.subtype || 'info'})`,
+        text: txt, status: isErr ? 'error' : 'ok', isError: isErr, durationMs: typeof o.durationMs === 'number' ? o.durationMs : null,
+        ts, lineNo: ln, raw: o
+      });
+      continue;
+    }
+
+    // 4. Legacy flat Codex or generic role/content fallback
+    if (o.type === 'message' || o.type === 'reasoning' || o.type === 'function_call' || o.type === 'function_call_output' || o.type === 'local_shell_call' || o.type === 'local_shell_call_output' || o.type === 'custom_tool_call' || o.type === 'custom_tool_call_output') {
+      handleCodexItem(o, ts, ln, o);
+      continue;
+    }
+    if (o.role && o.content != null) {
+      const role = o.role === 'user' ? 'user' : (o.role === 'assistant' ? 'assistant' : 'system');
+      const txt = extractText(o.content);
+      if (txt.trim()) pushEv({ kind: role, title: role === 'user' ? '用户消息' : (role === 'assistant' ? '助手回复' : '系统消息'), text: txt, ts, lineNo: ln, raw: o });
+    }
+  }
+
+  // Compute aggregate stats
+  let startTs = null, endTs = null;
+  let userCnt = 0, asstCnt = 0, toolCnt = 0, pairedCnt = 0, unpairedCnt = 0, failCnt = 0, toolFailCnt = 0;
+  const toolStats = new Map();
+  const durs = [];
+  for (const e of events) {
+    for (const t of [e.ts, e.resultTs]) {
+      if (t != null) {
+        if (startTs == null || t < startTs) startTs = t;
+        if (endTs == null || t > endTs) endTs = t;
+      }
+    }
+    if (e.kind === 'user') userCnt++;
+    else if (e.kind === 'assistant') asstCnt++;
+    else if (e.kind === 'tool') {
+      toolCnt++;
+      if (e.paired) pairedCnt++;
+      if (e.status === 'unpaired') unpairedCnt++;
+      if (e.isError) toolFailCnt++;
+      const s = toolStats.get(e.toolName) || { name: e.toolName, count: 0, errors: 0, totalDur: 0, maxDur: 0 };
+      s.count++;
+      if (e.isError) s.errors++;
+      if (e.durationMs != null) {
+        durs.push(e.durationMs);
+        s.totalDur += e.durationMs;
+        if (e.durationMs > s.maxDur) s.maxDur = e.durationMs;
+      }
+      toolStats.set(e.toolName, s);
+    }
+    if (e.isError) failCnt++;
+  }
+  durs.sort((a, b) => a - b);
+  const maxDur = durs.length ? durs[durs.length - 1] : 0;
+  const avgDur = durs.length ? durs.reduce((a, b) => a + b, 0) / durs.length : null;
+  const p95Dur = durs.length ? durs[Math.min(durs.length - 1, Math.floor(durs.length * 0.95))] : null;
+
+  let cI = 0, cO = 0, cCR = 0, cCW = 0;
+  for (const u of claudeUsage.values()) { cI += u.i; cO += u.o; cCR += u.cr; cCW += u.cw; }
+  const xU = codexCum.seen ? codexCum : codexLast;
+  const usage = {
+    input: cI + xU.i + execUsage.i,
+    output: cO + xU.o + execUsage.o,
+    cacheRead: cCR + xU.cr + execUsage.cr,
+    cacheWrite: cCW,
+    reasoning: xU.r || 0,
+    total: (cI + cO + cCR + cCW) + (xU.t || (xU.i + xU.o)) + (execUsage.i + execUsage.o)
+  };
+  usage.hasData = usage.total > 0 || usage.input > 0 || usage.output > 0;
+
+  const fmts = [];
+  if (hasClaude) fmts.push('Claude Code');
+  if (hasCodex) fmts.push('Codex');
+  if (hasExec) fmts.push('Codex Exec');
+
+  return {
+    fileName, format: fmts.length ? fmts.join(' + ') : 'Generic JSONL',
+    sessionId, models: [...models], totalLines: nonEmpty, parseErrors,
+    events, startTs, endTs, spanMs: (startTs != null && endTs != null) ? (endTs - startTs) : null,
+    counts: { total: events.length, user: userCnt, assistant: asstCnt, tool: toolCnt, paired: pairedCnt, unpaired: unpairedCnt, fail: failCnt, toolFail: toolFailCnt },
+    durs: { max: maxDur, avg: avgDur, p95: p95Dur, count: durs.length },
+    tools: [...toolStats.values()].sort((a, b) => b.count - a.count || b.totalDur - a.totalDur),
+    usage
+  };
+}
 })();
 </script>
 </body>
