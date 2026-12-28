@@ -1192,6 +1192,81 @@ function resetSession() {
   renderTop();
 }
 
+// Events
+const openPicker = () => $('fileInput').click();
+$('openBtn').addEventListener('click', openPicker);
+$('landingBtn').addEventListener('click', openPicker);
+$('closeBtn').addEventListener('click', resetSession);
+$('playBtn').addEventListener('click', toggleReplay);
+$('speedSel').addEventListener('change', () => { if (state.timer) { stopReplay(); toggleReplay(); } });
+$('prevErrBtn').addEventListener('click', () => { stopReplay(); jumpError(-1); });
+$('nextErrBtn').addEventListener('click', () => { stopReplay(); jumpError(1); });
+$('themeBtn').addEventListener('click', () => {
+  state.theme = state.theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', state.theme === 'light' ? 'light' : '');
+  $('themeBtn').textContent = state.theme === 'dark' ? '浅色' : '深色';
+});
+$('fileInput').addEventListener('change', e => {
+  const f = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (f) loadFile(f);
+});
+
+let dragDepth = 0;
+window.addEventListener('dragenter', e => {
+  e.preventDefault();
+  dragDepth++;
+  if (state.session) $('dropOverlay').classList.remove('hidden');
+  else $('dropCard').classList.add('over');
+});
+window.addEventListener('dragover', e => e.preventDefault());
+window.addEventListener('dragleave', e => {
+  e.preventDefault();
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) {
+    $('dropOverlay').classList.add('hidden');
+    $('dropCard').classList.remove('over');
+  }
+});
+window.addEventListener('drop', e => {
+  e.preventDefault();
+  dragDepth = 0;
+  $('dropOverlay').classList.add('hidden');
+  $('dropCard').classList.remove('over');
+  const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if (f) loadFile(f);
+});
+
+window.addEventListener('keydown', e => {
+  if (!state.session) return;
+  const tag = document.activeElement && document.activeElement.tagName;
+  const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  if (e.key === 'Escape') {
+    stopReplay();
+    if (typing) document.activeElement.blur();
+    return;
+  }
+  if (typing) return;
+  if (e.key === '/') {
+    e.preventDefault();
+    const si = $('searchInput');
+    if (si) si.focus();
+  } else if (e.key === 'j' || e.key === 'ArrowDown') {
+    e.preventDefault(); stopReplay();
+    const i = state.filtered.findIndex(x => x.id === state.selId);
+    if (i < state.filtered.length - 1) selectEvent(state.filtered[i + 1].id, true);
+  } else if (e.key === 'k' || e.key === 'ArrowUp') {
+    e.preventDefault(); stopReplay();
+    const i = state.filtered.findIndex(x => x.id === state.selId);
+    if (i > 0) selectEvent(state.filtered[i - 1].id, true);
+  } else if (e.key === 'e') {
+    e.preventDefault(); stopReplay(); jumpError(1);
+  } else if (e.key === 'E') {
+    e.preventDefault(); stopReplay(); jumpError(-1);
+  } else if (e.key === ' ') {
+    e.preventDefault(); toggleReplay();
+  }
+});
 })();
 </script>
 </body>
