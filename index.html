@@ -175,5 +175,110 @@ button,input,select{font:inherit;color:inherit}
   <div id="dropOverlay" class="overlay hidden"><div class="overlay-box">松开鼠标以本地加载 JSONL 会话</div></div>
 </div>
 
+<script>
+(() => {
+'use strict';
+
+const $ = id => document.getElementById(id);
+const TRUNC = 16000;
+const PAGE = 400;
+const ACCENT = {
+  user:'var(--c-user)', assistant:'var(--c-asst)', tool:'var(--c-tool)',
+  thinking:'var(--c-think)', system:'var(--c-sys)', error:'var(--c-err)'
+};
+const KIND_LABEL = {
+  all:'全部', user:'用户', assistant:'助手', tool:'工具',
+  thinking:'思考', system:'系统', error:'错误'
+};
+
+const state = {
+  session: null,
+  filtered: [],
+  selId: null,
+  tab: 'overview',
+  kind: 'all',
+  status: 'all',
+  tool: 'all',
+  query: '',
+  limit: PAGE,
+  timer: null,
+  theme: 'dark'
+};
+
+const el = (tag, props, ...kids) => {
+  const n = document.createElement(tag);
+  if (props) {
+    for (const [k, v] of Object.entries(props)) {
+      if (v == null || v === false) continue;
+      if (k === 'class') n.className = v;
+      else if (k === 'style' && typeof v === 'object') Object.assign(n.style, v);
+      else if (k.startsWith('on') && typeof v === 'function') n.addEventListener(k.slice(2), v);
+      else if (k === 'value' || k === 'disabled' || k === 'selected' || k === 'checked') n[k] = v;
+      else n.setAttribute(k, v === true ? '' : String(v));
+    }
+  }
+  for (const c of kids.flat()) {
+    if (c == null || c === false) continue;
+    n.appendChild(typeof c === 'object' && c.nodeType ? c : document.createTextNode(String(c)));
+  }
+  return n;
+};
+
+const fmtNum = n => Number.isFinite(n) ? n.toLocaleString('en-US') : '0';
+const fmtCompact = n => {
+  if (!Number.isFinite(n)) return '0';
+  if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+  if (n >= 1e4) return (n / 1e3).toFixed(1) + 'K';
+  return fmtNum(n);
+};
+const fmtDur = ms => {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return '—';
+  if (ms < 1000) return Math.round(ms) + 'ms';
+  if (ms < 60000) return (ms / 1000).toFixed(ms < 10000 ? 2 : 1) + 's';
+  const m = Math.floor(ms / 60000), s = Math.round((ms % 60000) / 1000);
+  return `${m}m ${s}s`;
+};
+const fmtOffset = (ts, base) => {
+  if (ts == null || base == null) return '';
+  const d = Math.max(0, ts - base);
+  const m = Math.floor(d / 60000), s = ((d % 60000) / 1000).toFixed(1);
+  return `+${String(m).padStart(2, '0')}:${s.padStart(4, '0')}`;
+};
+const fmtTime = ts => {
+  if (ts == null || !Number.isFinite(ts)) return '—';
+  const d = new Date(ts);
+  return Number.isNaN(d.getTime()) ? '—' : d.toISOString().replace('T', ' ').replace(/\.\d+Z$/, 'Z');
+};
+const parseTs = v => {
+  if (typeof v === 'number' && Number.isFinite(v)) return v > 1e12 ? v : v * 1000;
+  if (typeof v === 'string' && v) {
+    const t = Date.parse(v);
+    return Number.isFinite(t) ? t : null;
+  }
+  return null;
+};
+const safeStr = v => {
+  if (v == null) return '';
+  if (typeof v === 'string') return v;
+  try { return JSON.stringify(v, null, 2); } catch { return String(v); }
+};
+const prettyVal = v => {
+  if (v == null) return '';
+  if (typeof v === 'string') {
+    const t = v.trim();
+    if ((t.startsWith('{') && t.endsWith('}')) || (t.startsWith('[') && t.endsWith(']'))) {
+      try { return JSON.stringify(JSON.parse(t), null, 2); } catch {}
+    }
+    return v;
+  }
+  return safeStr(v);
+};
+const clipLine = (s, n = 120) => {
+  const t = String(s || '').replace(/\s+/g, ' ').trim();
+  return t.length > n ? t.slice(0, n) + '…' : t;
+};
+
+})();
+</script>
 </body>
 </html>
