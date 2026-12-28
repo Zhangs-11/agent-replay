@@ -278,6 +278,79 @@ const clipLine = (s, n = 120) => {
   return t.length > n ? t.slice(0, n) + '…' : t;
 };
 
+function extractText(content) {
+  if (content == null) return '';
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content.map(b => {
+      if (typeof b === 'string') return b;
+      if (!b || typeof b !== 'object') return '';
+      if (b.type === 'image' || b.type === 'input_image') return '[image omitted]';
+      if (typeof b.text === 'string') return b.text;
+      if (typeof b.thinking === 'string') return b.thinking;
+      if (typeof b.content === 'string') return b.content;
+      return safeStr(b);
+    }).filter(Boolean).join('\n');
+  }
+  if (typeof content === 'object') {
+    if (typeof content.text === 'string') return content.text;
+    return safeStr(content);
+  }
+  return String(content);
+}
+
+function toolPreview(args) {
+  let o = args;
+  if (typeof args === 'string') {
+    const t = args.trim();
+    if (t.startsWith('{')) { try { o = JSON.parse(t); } catch {} }
+  }
+  if (o && typeof o === 'object' && !Array.isArray(o)) {
+    for (const k of ['command', 'cmd', 'file_path', 'path', 'target_file', 'pattern', 'query', 'url', 'description', 'prompt']) {
+      if (o[k] != null) {
+        const val = Array.isArray(o[k]) ? o[k].join(' ') : String(o[k]);
+        if (val.trim()) return clipLine(val, 110);
+      }
+    }
+    const keys = Object.keys(o).slice(0, 3);
+    if (keys.length) return clipLine(keys.map(k => `${k}: ${typeof o[k] === 'string' ? o[k] : JSON.stringify(o[k])}`).join(', '), 110);
+  }
+  return clipLine(safeStr(args), 110);
+}
+
+function parseCodexOut(raw) {
+  let text = typeof raw === 'string' ? raw : extractText(raw);
+  let exitCode = null, durationMs = null, isError = false;
+  if (typeof raw === 'string' && raw.trim().startsWith('{')) {
+    try {
+      const o = JSON.parse(raw);
+      if (o && typeof o === 'object') {
+        if (typeof o.output === 'string') text = o.output;
+        else if (typeof o.error === 'string') { text = o.error; isError = true; }
+        const m = o.metadata;
+        if (m && typeof m === 'object') {
+          if (typeof m.exit_code === 'number') exitCode = m.exit_code;
+          if (typeof m.duration_seconds === 'number' && Number.isFinite(m.duration_seconds)) {
+            durationMs = Math.round(m.duration_seconds * 1000);
+          }
+        }
+        if (typeof o.exit_code === 'number') exitCode = o.exit_code;
+      }
+    } catch {}
+  }
+  if (exitCode == null && text) {
+    const m1 = text.match(/(?:Process exited with code|Exit code:)\s*(-?\d+)/i);
+    if (m1) exitCode = Number(m1[1]);
+  }
+  if (durationMs == null && text) {
+    const m2 = text.match(/Wall time:\s*([\d.]+)\s*seconds?/i);
+    if (m2) durationMs = Math.round(Number(m2[1]) * 1000);
+  }
+  if (exitCode != null && exitCode !== 0) isError = true;
+  if (!isError && /^(?:Error:|Failed to |verification failed)/i.test(text.trim())) isError = true;
+  return { text, exitCode, durationMs, isError };
+}
+
 })();
 </script>
 </body>
