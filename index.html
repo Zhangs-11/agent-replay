@@ -996,6 +996,86 @@ function renderToolBar() {
   }
 }
 
+function renderScrubber() {
+  const sc = $('scrubber');
+  sc.replaceChildren();
+  const f = state.filtered;
+  const curIdx = f.findIndex(e => e.id === state.selId);
+  $('posLabel').textContent = `${f.length ? (curIdx + 1) : 0} / ${f.length}`;
+  if (!f.length) return;
+  const buckets = Math.min(f.length, 240);
+  const step = f.length / buckets;
+  for (let b = 0; b < buckets; b++) {
+    const start = Math.floor(b * step), end = Math.max(start + 1, Math.floor((b + 1) * step));
+    let target = f[start], cls = 't-' + target.kind, isCur = false;
+    for (let i = start; i < end; i++) {
+      if (i === curIdx) isCur = true;
+      if (f[i].isError) { cls = 't-error'; target = f[i]; }
+    }
+    const targetId = target.id;
+    sc.append(el('div', {
+      class: `tick ${cls}` + (isCur ? ' cur' : ''),
+      title: `#${start + 1} ${target.title}`,
+      onclick: () => { stopReplay(); selectEvent(targetId, true); }
+    }));
+  }
+}
+
+function renderTimeline() {
+  const list = $('timeline');
+  list.replaceChildren();
+  const f = state.filtered, s = state.session;
+  if (!f.length) {
+    list.append(el('div', { class: 'empty' }, '没有符合当前过滤条件的事件。'));
+    return;
+  }
+  const maxD = s.durs.max || 1;
+  const shown = f.slice(0, state.limit);
+  const frag = document.createDocumentFragment();
+  for (const e of shown) {
+    const statusBadge = e.kind === 'tool'
+      ? (e.isError ? el('span', { class: 'badge b-error' }, e.exitCode != null ? `ERR ${e.exitCode}` : 'FAILED')
+        : (e.status === 'unpaired' ? el('span', { class: 'badge b-warn' }, 'UNPAIRED') : el('span', { class: 'badge b-ok' }, 'OK')))
+      : (e.isError ? el('span', { class: 'badge b-error' }, 'ERROR') : null);
+
+    let durBar = null;
+    if (e.kind === 'tool' && e.durationMs != null) {
+      const pct = Math.max(4, Math.min(100, (e.durationMs / maxD) * 100));
+      durBar = el('div', { class: 'dur-track' },
+        el('div', { class: 'dur-fill' + (e.isError ? ' err' : (e.durationMs >= 2000 ? ' slow' : '')), style: { width: pct.toFixed(1) + '%' } })
+      );
+    }
+    const off = fmtOffset(e.ts, s.startTs);
+    frag.append(el('div', {
+      class: 'ev' + (e.id === state.selId ? ' selected' : '') + (e.isError ? ' is-err' : ''),
+      style: { '--accent': e.isError ? 'var(--c-err)' : (ACCENT[e.kind] || 'var(--c-sys)') },
+      'data-id': e.id, role: 'option', 'aria-selected': e.id === state.selId ? 'true' : 'false',
+      onclick: () => { stopReplay(); selectEvent(e.id, false); }
+    },
+      el('div', { class: 'ev-top' },
+        el('span', { class: `badge b-${e.kind}` }, KIND_LABEL[e.kind] || e.kind),
+        el('span', { class: 'ev-title' }, e.title),
+        statusBadge,
+        el('div', { class: 'ev-meta num' },
+          e.durationMs != null ? el('span', null, fmtDur(e.durationMs)) : null,
+          e.usage ? el('span', null, fmtCompact((e.usage.input || 0) + (e.usage.output || 0)) + ' tok') : null,
+          off ? el('span', null, off) : el('span', null, `L${e.lineNo}`)
+        )
+      ),
+      e.preview ? el('div', { class: 'ev-prev' }, e.preview) : null,
+      durBar
+    ));
+  }
+  if (f.length > state.limit) {
+    const rest = f.length - state.limit;
+    frag.append(el('button', {
+      type: 'button', class: 'btn', style: { margin: '6px auto' },
+      onclick: () => { state.limit += PAGE; renderTimeline(); }
+    }, `加载更多（剩余 ${rest} 条）`));
+  }
+  list.append(frag);
+}
+
 })();
 </script>
 </body>
