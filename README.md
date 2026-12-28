@@ -1,5 +1,9 @@
 # agent-replay
 
+[简体中文](README.md) | [English](README.en.md)
+
+[![CI](https://github.com/Zhangs-11/agent-replay/actions/workflows/ci.yml/badge.svg)](https://github.com/Zhangs-11/agent-replay/actions/workflows/ci.yml)
+
 ![默认界面](preview.png)
 
 离线、单文件（`index.html`）的 **Codex** 与 **Claude Code** JSONL 会话回放与分析工具。无需构建、无需服务器、零外部依赖，直接用浏览器打开即可拖入本地日志分析。

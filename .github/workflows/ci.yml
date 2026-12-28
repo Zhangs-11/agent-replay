@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Verify strict CSP, DOM-only rendering, and JS syntax
+        run: |
+          python3 - <<'PY'
+          import re, subprocess, tempfile
+          from pathlib import Path
+
+          html = Path("index.html").read_text(encoding="utf-8")
+          assert "default-src 'none'" in html, "Missing default-src 'none' in CSP"
+          assert "connect-src 'none'" in html, "Missing connect-src 'none' in CSP"
+          scripts = re.findall(r"<script[^>]*>(.*?)</script>", html, flags=re.S)
+          assert scripts, "No inline <script> found in index.html"
+          code = "\n".join(scripts)
+          for forbidden in (".innerHTML", ".outerHTML", "document.write("):
+              assert forbidden not in code, f"Forbidden DOM sink found: {forbidden}"
+          with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as tmp:
+              tmp.write(code)
+              js_path = tmp.name
+          subprocess.run(["node", "--check", js_path], check=True)
+          print("OK: strict CSP, zero innerHTML sinks, valid JS syntax")
+          PY
