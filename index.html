@@ -119,4 +119,61 @@ button,input,select{font:inherit;color:inherit}
 }
 </style>
 </head>
+<body>
+<div class="app">
+  <header class="top">
+    <div class="brand"><span class="logo">&gt;_</span><span>agent-replay</span></div>
+    <div id="metaBar" class="meta-bar"></div>
+    <div class="actions">
+      <input id="fileInput" type="file" accept=".jsonl,.ndjson,.log,.txt" class="hidden">
+      <button id="openBtn" class="btn primary" type="button">打开 JSONL</button>
+      <button id="closeBtn" class="btn hidden" type="button">关闭</button>
+      <button id="themeBtn" class="btn" type="button" title="切换深浅色主题">浅色</button>
+    </div>
+  </header>
+
+  <main id="landing" class="landing">
+    <section id="dropCard" class="drop-card">
+      <div class="drop-icon">{}</div>
+      <h1>离线 Agent 会话回放器</h1>
+      <p>拖入本地 Codex 或 Claude Code 的 <code>.jsonl</code> 会话文件，在浏览器本地解析时间线、工具配对耗时、失败节点与 Token 用量。</p>
+      <button id="landingBtn" class="btn primary" type="button">选择本地 .jsonl 文件</button>
+      <div class="drop-badges">
+        <span class="chip">Codex Rollout / Exec JSONL</span>
+        <span class="chip">Claude Code JSONL</span>
+        <span class="chip ok">100% 离线 · 零网络请求</span>
+        <span class="chip ok">CSP + 无 innerHTML 安全渲染</span>
+      </div>
+      <div id="landingErr" class="drop-err hidden"></div>
+    </section>
+  </main>
+
+  <section id="workspace" class="workspace hidden">
+    <div id="summary" class="summary"></div>
+    <div class="strip">
+      <button id="playBtn" class="btn" type="button" title="空格键播放/暂停">▶ 回放</button>
+      <select id="speedSel" class="sel" title="回放速度">
+        <option value="900">1x</option>
+        <option value="450">2x</option>
+        <option value="200">4x</option>
+      </select>
+      <button id="prevErrBtn" class="btn" type="button" title="上一个失败 (Shift+E)">↑ 失败</button>
+      <button id="nextErrBtn" class="btn" type="button" title="下一个失败 (E)">↓ 失败</button>
+      <div class="scrubber-wrap">
+        <div id="scrubber" class="scrubber" title="点击跳转到对应位置"></div>
+        <span id="posLabel" class="chip num">0 / 0</span>
+      </div>
+    </div>
+    <div id="filterBar" class="filters"></div>
+    <div id="toolBar" class="tool-bar hidden"></div>
+    <div class="panes">
+      <div id="timeline" class="timeline" role="listbox" aria-label="会话时间线"></div>
+      <aside id="detail" class="detail" aria-label="事件详情"></aside>
+    </div>
+  </section>
+
+  <div id="dropOverlay" class="overlay hidden"><div class="overlay-box">松开鼠标以本地加载 JSONL 会话</div></div>
+</div>
+
+</body>
 </html>
