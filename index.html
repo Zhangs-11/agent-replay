@@ -805,6 +805,27 @@ function fallbackCopy(text, cb) {
   } catch {}
 }
 
+function stopReplay() {
+  if (state.timer) { clearInterval(state.timer); state.timer = null; }
+  $('playBtn').textContent = '▶ 回放';
+  $('playBtn').classList.remove('active');
+}
+
+function toggleReplay() {
+  if (state.timer) { stopReplay(); return; }
+  if (!state.filtered.length) return;
+  let idx = state.filtered.findIndex(e => e.id === state.selId);
+  if (idx < 0 || idx >= state.filtered.length - 1) selectEvent(state.filtered[0].id, true);
+  $('playBtn').textContent = '⏸ 暂停';
+  $('playBtn').classList.add('active');
+  const step = () => {
+    const cur = state.filtered.findIndex(e => e.id === state.selId);
+    if (cur < 0 || cur >= state.filtered.length - 1) { stopReplay(); return; }
+    selectEvent(state.filtered[cur + 1].id, true);
+  };
+  state.timer = setInterval(step, Number($('speedSel').value) || 900);
+}
+
 })();
 </script>
 </body>
