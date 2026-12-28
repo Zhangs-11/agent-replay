@@ -1150,6 +1150,48 @@ function renderDetail() {
   }
 }
 
+async function loadFile(file) {
+  $('landingErr').classList.add('hidden');
+  try {
+    const text = await file.text();
+    const session = parseSession(text, file.name);
+    stopReplay();
+    state.session = session;
+    state.kind = 'all';
+    state.status = 'all';
+    state.tool = 'all';
+    state.query = '';
+    state.tab = 'overview';
+    state.selId = session.events.length ? session.events[0].id : null;
+    $('landing').classList.add('hidden');
+    $('workspace').classList.remove('hidden');
+    renderTop();
+    renderSummary();
+    renderFilters();
+    renderToolBar();
+    applyFilters();
+  } catch (err) {
+    const msg = (err && err.message) || '无法读取或解析该文件。';
+    if (!state.session) {
+      $('landingErr').textContent = msg;
+      $('landingErr').classList.remove('hidden');
+    } else {
+      $('metaBar').append(el('span', { class: 'chip err' }, msg));
+    }
+  }
+}
+
+function resetSession() {
+  stopReplay();
+  state.session = null;
+  state.filtered = [];
+  state.selId = null;
+  $('workspace').classList.add('hidden');
+  $('landing').classList.remove('hidden');
+  $('landingErr').classList.add('hidden');
+  renderTop();
+}
+
 })();
 </script>
 </body>
