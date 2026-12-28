@@ -942,6 +942,60 @@ function renderSummary() {
   );
 }
 
+function renderFilters() {
+  const bar = $('filterBar');
+  bar.replaceChildren();
+  const s = state.session;
+  for (const k of ['all', 'user', 'assistant', 'tool', 'thinking', 'system', 'error']) {
+    const cnt = k === 'all' ? s.events.length : s.events.filter(e => e.kind === k).length;
+    if (k !== 'all' && !cnt) continue;
+    bar.append(el('button', {
+      type: 'button',
+      class: 'pill' + (k === 'error' ? ' err' : '') + (state.kind === k ? ' on' : ''),
+      onclick: () => { state.kind = k; renderFilters(); applyFilters(); }
+    }, `${KIND_LABEL[k]} ${cnt}`));
+  }
+
+  for (const [st, lbl, cls] of [['error', '仅失败', ' err'], ['slow', '慢工具 ≥1s', ''], ['unpaired', '未返回', '']]) {
+    bar.append(el('button', {
+      type: 'button',
+      class: 'pill' + cls + (state.status === st ? ' on' : ''),
+      onclick: () => { state.status = state.status === st ? 'all' : st; renderFilters(); applyFilters(); }
+    }, lbl));
+  }
+
+  const search = el('input', {
+    id: 'searchInput', class: 'inp', type: 'search', value: state.query,
+    placeholder: '搜索文本 / 工具 / 参数 / 输出 ( / )',
+    oninput: e => { state.query = e.target.value; applyFilters(); }
+  });
+  bar.append(search);
+
+  if (state.kind !== 'all' || state.status !== 'all' || state.tool !== 'all' || state.query) {
+    bar.append(el('button', {
+      type: 'button', class: 'btn',
+      onclick: () => { state.kind = 'all'; state.status = 'all'; state.tool = 'all'; state.query = ''; renderFilters(); renderToolBar(); applyFilters(); }
+    }, '重置'));
+  }
+}
+
+function renderToolBar() {
+  const bar = $('toolBar');
+  bar.replaceChildren();
+  const tools = state.session.tools;
+  bar.classList.toggle('hidden', !tools.length);
+  if (!tools.length) return;
+  bar.append(el('span', { class: 'kpi-lbl' }, '工具分布'));
+  for (const t of tools.slice(0, 18)) {
+    const lbl = `${t.name} ×${t.count}` + (t.totalDur ? ` · ${fmtDur(t.totalDur)}` : '') + (t.errors ? ` · ✕${t.errors}` : '');
+    bar.append(el('button', {
+      type: 'button',
+      class: 'tool-chip num' + (state.tool === t.name ? ' on' : ''),
+      onclick: () => { state.tool = state.tool === t.name ? 'all' : t.name; renderToolBar(); renderFilters(); applyFilters(); }
+    }, lbl));
+  }
+}
+
 })();
 </script>
 </body>
