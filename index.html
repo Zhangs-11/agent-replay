@@ -858,6 +858,39 @@ function applyFilters() {
   renderDetail();
 }
 
+function selectEvent(id, scroll) {
+  const idx = state.filtered.findIndex(e => e.id === id);
+  if (idx < 0) return;
+  state.selId = id;
+  if (idx >= state.limit) {
+    state.limit = idx + 100;
+    renderTimeline();
+  } else {
+    const list = $('timeline');
+    for (const node of list.children) {
+      const on = Number(node.getAttribute('data-id')) === id;
+      node.classList.toggle('selected', on);
+      if (on && scroll) node.scrollIntoView({ block: 'nearest' });
+    }
+  }
+  if (scroll) {
+    const hit = $('timeline').querySelector(`[data-id="${id}"]`);
+    if (hit) hit.scrollIntoView({ block: 'nearest' });
+  }
+  renderScrubber();
+  renderDetail();
+}
+
+function jumpError(dir) {
+  const f = state.filtered;
+  if (!f.length) return;
+  const cur = f.findIndex(e => e.id === state.selId);
+  for (let step = 1; step <= f.length; step++) {
+    const i = (cur + dir * step + f.length) % f.length;
+    if (f[i].isError) { selectEvent(f[i].id, true); return; }
+  }
+}
+
 })();
 </script>
 </body>
