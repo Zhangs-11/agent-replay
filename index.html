@@ -826,6 +826,38 @@ function toggleReplay() {
   state.timer = setInterval(step, Number($('speedSel').value) || 900);
 }
 
+function applyFilters() {
+  stopReplay();
+  const s = state.session;
+  if (!s) return;
+  const q = state.query.trim().toLowerCase();
+  state.filtered = s.events.filter(e => {
+    if (state.kind !== 'all' && e.kind !== state.kind) return false;
+    if (state.status === 'error' && !e.isError) return false;
+    if (state.status === 'slow' && !(e.durationMs != null && e.durationMs >= 1000)) return false;
+    if (state.status === 'unpaired' && e.status !== 'unpaired') return false;
+    if (state.tool !== 'all' && e.toolName !== state.tool) return false;
+    if (q) {
+      const hit = (e.title && e.title.toLowerCase().includes(q)) ||
+        (e.toolName && e.toolName.toLowerCase().includes(q)) ||
+        (e.text && e.text.toLowerCase().includes(q)) ||
+        (e.argsText && e.argsText.toLowerCase().includes(q)) ||
+        (e.output && e.output.toLowerCase().includes(q)) ||
+        (e.callId && e.callId.toLowerCase().includes(q)) ||
+        (e.model && e.model.toLowerCase().includes(q));
+      if (!hit) return false;
+    }
+    return true;
+  });
+  state.limit = PAGE;
+  if (!state.filtered.some(e => e.id === state.selId)) {
+    state.selId = state.filtered.length ? state.filtered[0].id : null;
+  }
+  renderScrubber();
+  renderTimeline();
+  renderDetail();
+}
+
 })();
 </script>
 </body>
