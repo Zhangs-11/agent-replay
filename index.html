@@ -891,6 +891,57 @@ function jumpError(dir) {
   }
 }
 
+function renderTop() {
+  const bar = $('metaBar');
+  bar.replaceChildren();
+  const s = state.session;
+  $('closeBtn').classList.toggle('hidden', !s);
+  if (!s) return;
+  bar.append(
+    el('span', { class: 'chip ok' }, s.format),
+    el('span', { class: 'chip', title: s.fileName }, s.fileName),
+    s.models.length ? el('span', { class: 'chip', title: s.models.join(', ') }, s.models[0] + (s.models.length > 1 ? ` +${s.models.length - 1}` : '')) : null,
+    s.spanMs != null ? el('span', { class: 'chip num' }, `总跨度 ${fmtDur(s.spanMs)}`) : null,
+    s.parseErrors > 0 ? el('span', { class: 'chip warn num' }, `解析异常 ${s.parseErrors} 行`) : null
+  );
+}
+
+function renderSummary() {
+  const box = $('summary');
+  box.replaceChildren();
+  const s = state.session;
+  const u = s.usage, c = s.counts, d = s.durs;
+  const usageSub = u.hasData
+    ? `入 ${fmtCompact(u.input)} · 出 ${fmtCompact(u.output)}` +
+      (u.cacheRead ? ` · 缓存读 ${fmtCompact(u.cacheRead)}` : '') +
+      (u.cacheWrite ? ` · 缓存写 ${fmtCompact(u.cacheWrite)}` : '') +
+      (u.reasoning ? ` · 推理 ${fmtCompact(u.reasoning)}` : '')
+    : '当前日志未包含用量字段';
+
+  box.append(
+    el('div', { class: 'kpi' },
+      el('div', { class: 'kpi-lbl' }, '事件 / 回合'),
+      el('div', { class: 'kpi-val num' }, fmtNum(c.total)),
+      el('div', { class: 'kpi-sub num' }, `用户 ${c.user} · 助手 ${c.assistant} · JSONL ${fmtNum(s.totalLines)} 行`)
+    ),
+    el('div', { class: 'kpi clickable', onclick: () => { state.kind = state.kind === 'tool' ? 'all' : 'tool'; renderFilters(); applyFilters(); } },
+      el('div', { class: 'kpi-lbl' }, '工具配对与耗时'),
+      el('div', { class: 'kpi-val num' }, `${c.paired}/${c.tool}` + (d.avg != null ? ` · 均 ${fmtDur(d.avg)}` : '')),
+      el('div', { class: 'kpi-sub num' }, `P95 ${fmtDur(d.p95)} · 最慢 ${fmtDur(d.max)}` + (c.unpaired ? ` · 未返回 ${c.unpaired}` : ''))
+    ),
+    el('div', { class: 'kpi clickable' + (c.fail ? ' has-err' : ''), onclick: () => { state.status = state.status === 'error' ? 'all' : 'error'; renderFilters(); applyFilters(); } },
+      el('div', { class: 'kpi-lbl' }, '失败 / 异常'),
+      el('div', { class: 'kpi-val num' }, fmtNum(c.fail)),
+      el('div', { class: 'kpi-sub num' }, `工具失败 ${c.toolFail} · 其他错误 ${c.fail - c.toolFail}`)
+    ),
+    el('div', { class: 'kpi', title: u.hasData ? `Total: ${fmtNum(u.total)} | Input: ${fmtNum(u.input)} | Output: ${fmtNum(u.output)} | Cache Read: ${fmtNum(u.cacheRead)} | Cache Write: ${fmtNum(u.cacheWrite)} | Reasoning: ${fmtNum(u.reasoning)}` : '' },
+      el('div', { class: 'kpi-lbl' }, 'Token 用量'),
+      el('div', { class: 'kpi-val num' }, u.hasData ? fmtCompact(u.total) : '—'),
+      el('div', { class: 'kpi-sub num' }, usageSub)
+    )
+  );
+}
+
 })();
 </script>
 </body>
