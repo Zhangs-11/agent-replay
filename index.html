@@ -1076,6 +1076,80 @@ function renderTimeline() {
   list.append(frag);
 }
 
+function makeCodeBlock(label, text) {
+  const full = String(text ?? '');
+  const big = full.length > TRUNC;
+  const pre = el('pre', null, big ? full.slice(0, TRUNC) + `\n\n… [已截断，共 ${fmtNum(full.length)} 字符]` : full);
+  const copyBtn = el('button', { type: 'button', class: 'btn', style: { padding: '2px 7px', fontSize: '11px' }, onclick: () => copyText(full, copyBtn) }, '复制');
+  const btns = [copyBtn];
+  if (big) {
+    const expBtn = el('button', {
+      type: 'button', class: 'btn', style: { padding: '2px 7px', fontSize: '11px' },
+      onclick: () => { pre.textContent = full; expBtn.remove(); }
+    }, `展开全部 (${fmtCompact(full.length)})`);
+    btns.unshift(expBtn);
+  }
+  return el('div', { class: 'block' },
+    el('div', { class: 'block-h' }, el('span', null, label), el('div', { class: 'actions' }, btns)),
+    pre
+  );
+}
+
+function renderDetail() {
+  const box = $('detail');
+  box.replaceChildren();
+  const e = state.filtered.find(x => x.id === state.selId);
+  if (!e) {
+    box.append(el('div', { class: 'empty' }, '从左侧时间线选择一个事件查看详情。'));
+    return;
+  }
+  const s = state.session;
+  const kv = [
+    ['行号', e.resultLine ? `L${e.lineNo} → L${e.resultLine}` : `L${e.lineNo}`],
+    ['时间', fmtTime(e.ts)],
+    ['相对偏移', fmtOffset(e.ts, s.startTs) || '—'],
+    ['耗时', fmtDur(e.durationMs)]
+  ];
+  if (e.model) kv.push(['模型', e.model]);
+  if (e.callId) kv.push(['Call ID', e.callId]);
+  if (e.exitCode != null) kv.push(['退出码', String(e.exitCode)]);
+  if (e.usage) kv.push(['Token', `入 ${fmtNum(e.usage.input || 0)} / 出 ${fmtNum(e.usage.output || 0)}`]);
+
+  box.append(
+    el('div', { class: 'det-head' },
+      el('div', { class: 'det-title' },
+        el('span', { class: `badge b-${e.kind}` }, KIND_LABEL[e.kind] || e.kind),
+        e.isError ? el('span', { class: 'badge b-error' }, 'FAILED') : null,
+        e.status === 'unpaired' ? el('span', { class: 'badge b-warn' }, 'UNPAIRED') : null,
+        el('h2', null, e.title)
+      ),
+      el('div', { class: 'det-grid num' }, kv.map(([k, v]) => el('div', { class: 'det-kv' }, el('span', null, k), v)))
+    ),
+    el('div', { class: 'tabs' },
+      el('button', { type: 'button', class: 'btn' + (state.tab === 'overview' ? ' active' : ''), onclick: () => { state.tab = 'overview'; renderDetail(); } }, '结构化详情'),
+      el('button', { type: 'button', class: 'btn' + (state.tab === 'raw' ? ' active' : ''), onclick: () => { state.tab = 'raw'; renderDetail(); } }, '原始 JSON')
+    )
+  );
+
+  if (state.tab === 'raw') {
+    if (e.raw) box.append(makeCodeBlock(`原始记录 (L${e.lineNo})`, safeStr(e.raw)));
+    if (e.resultRaw) box.append(makeCodeBlock(`返回记录 (L${e.resultLine})`, safeStr(e.resultRaw)));
+    return;
+  }
+
+  if (e.kind === 'tool') {
+    if (e.argsText) box.append(makeCodeBlock('工具输入 / Arguments', e.argsText));
+    if (e.paired || e.orphan || e.output) {
+      box.append(makeCodeBlock(e.isError ? '工具输出（失败）' : '工具输出 / Result', e.output || '(空输出)'));
+    } else {
+      box.append(el('div', { class: 'empty' }, '该工具调用在日志结束前未匹配到返回结果。'));
+    }
+  } else {
+    if (e.text) box.append(makeCodeBlock('内容', e.text));
+    if (e.output) box.append(makeCodeBlock('原始内容', e.output));
+  }
+}
+
 })();
 </script>
 </body>
